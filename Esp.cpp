@@ -150,3 +150,62 @@ Java_com_bizzra_dumper_EspBridge_getPos(JNIEnv* env, jclass, jlong actor) {
     env->SetFloatArrayRegion(out, 0, 3, vals);
     return out;
 }
+// ==== Camera / W2S ====
+struct FMinimalViewInfo {
+    FVector Location;   // 0x00
+    FRotator Rotation;  // 0x0c
+    float FOV;          // 0x18
+};
+
+static bool world_to_screen(const FVector& world, float screenW, float screenH,
+                            float& outX, float& outY) {
+    uintptr_t base = ue4_base();
+    if (!base) return false;
+    uintptr_t pc = get_player_controller();
+    if (!pc) return false;
+    uintptr_t camMgr = rd<uintptr_t>(pc + OFF_PC_CAMERA);
+    if (!camMgr) return false;
+
+    uintptr_t pov = camMgr + 0x2f0 + 0x10;
+    FMinimalViewInfo view = rd<FMinimalViewInfo>(pov);
+    if (view.FOV <= 1.0f || view.FOV > 170.0f) return false;
+
+    float dx = world.x - view.Location.x;
+    float dy = world.y - view.Location.y;
+    float dz = world.z - view.Location.z;
+
+    float yaw = view.Rotation.yaw * 3.14159265f / 180.0f;
+    float pitch = view.Rotation.pitch * 3.14159265f / 180.0f;
+
+    float sy = sinf(yaw), cy = cosf(yaw);
+    float sp = sinf(pitch), cp = cosf(pitch);
+
+    float x1 = dx * cy - dy * sy;
+    float y1 = dx * sy + dy * cy;
+    float z1 = dz;
+
+    float x2 = x1;
+    float y2 = y1 * cp - z1 * sp;
+    float z2 = y1 * sp + z1 * cp;
+
+    if (z2 < 0.1f) return false;
+
+    float f = (screenH * 0.5f) / tanf(view.FOV * 3.14159265f / 360.0f);
+    outX = screenW * 0.5f + (x2 / z2) * f;
+    outY = screenH * 0.5f - (y2 / z2) * f;
+    return true;
+}
+
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_bizzra_dumper_EspBridge_getScreenPos(JNIEnv* env, jclass, jlong actor, jint screenW, jint screenH) {
+    jfloatArray out = env->NewFloatArray(3);
+    if (!actor) return out;
+    uintptr_t rc = rd<uintptr_t>((uintptr_t)actor + OFF_ACTOR_ROOTCOMP);
+    if (!rc) return out;
+    FVector loc = rd<FVector>(rc + OFF_SCENE_RELLOC);
+    float x = 0, y = 0;
+    bool vis = world_to_screen(loc, (float)screenW, (float)screenH, x, y);
+    float vals[3] = { x, y, vis ? 1.0f : 0.0f };
+    env->SetFloatArrayRegion(out, 0, 3, vals);
+    return out;
+}
